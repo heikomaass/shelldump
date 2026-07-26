@@ -22,14 +22,35 @@ sudo systemctl status nmbd
 
 ## 2. USB-Laufwerk einbinden
 
-Robustere fstab-Zeile mit systemd-Automount statt reiner UUID-Zeile — verhindert, dass der Boot hängt, wenn das Laufwerk mal nicht angeschlossen ist:
+Laufwerk: `/dev/sda2`, NTFS, Label „Volume“, `PARTUUID=d3d42a5e-b6ee-4f7a-990d-c169d7862fbd`.
+
+Da NTFS kein natives Linux-Dateisystem ist, wird der `ntfs-3g`-Treiber benötigt:
+
+```bash
+sudo apt install ntfs-3g -y
+```
+
+Robustere fstab-Zeile mit systemd-Automount statt reiner UUID-Zeile — verhindert, dass der Boot hängt, wenn das Laufwerk mal nicht angeschlossen ist. `uid`/`gid` simulieren Linux-Ownership, da NTFS das nicht nativ kennt (sonst gehört alles `root`):
+
+Datei `/etc/fstab` bearbeiten (z. B. `sudo nano /etc/fstab`) und folgende Zeile am Ende ergänzen:
 
 ```
-UUID=<some_uuid>  /media/<somefolder>  ext4  defaults,nofail,x-systemd.automount,x-systemd.device-timeout=10  0  2
+PARTUUID=d3d42a5e-b6ee-4f7a-990d-c169d7862fbd  /media/nas1  ntfs-3g  defaults,nofail,x-systemd.automount,x-systemd.device-timeout=10,uid=pi,gid=pi  0  0
 ```
+
+Mountpoint anlegen und Mount testen, bevor man dem Automount vertraut:
+
+```bash
+sudo mkdir -p /media/nas1
+sudo mount -a
+```
+
+`mount -a` liest `/etc/fstab` neu ein und mountet alle dort eingetragenen, noch nicht eingehängten Laufwerke — schlägt es fehl, meldet es sofort einen Fehler in der fstab-Zeile, statt erst beim nächsten Reboot zu scheitern.
 
 - `nofail` – Boot bricht nicht ab, falls Laufwerk fehlt
 - `x-systemd.automount` – wird erst beim ersten Zugriff eingehängt, beschleunigt den Boot
+- `uid=pi,gid=pi` – NTFS kennt keine Unix-Rechte, ohne diese Option gehört alles `root`
+- Falls das Laufwerk aktuell noch unter `/media/pi/Volume` automatisch eingehängt wird (z. B. per udisks/Desktop-Automount), diesen Automount vorher deaktivieren bzw. Mountpoint-Konflikt vermeiden — bei Raspberry Pi OS Lite ist das i. d. R. kein Problem, da kein Desktop-Automounter läuft
 
 ## 3. Samba konfigurieren
 
@@ -49,20 +70,18 @@ Datei `/etc/samba/smb.conf` bearbeiten.
 
 ```ini
 [Share]
-   path = /media/usb1
+   path = /media/nas1
    read only = no
    valid users = pi
+   force user = pi
+   force group = pi
    vfs objects = catia fruit streams_xattr
    fruit:time machine = yes
 ```
 
-**Berechtigungshinweis (seit Bookworm neu):** Debian hat die Standard-Rechte für Home-Verzeichnisse verschärft (nur noch der Owner hat Zugriff auf `/home/<user>`). Liegt die Freigabe innerhalb eines Home-Verzeichnisses, zusätzlich:
+**NTFS-Hinweis:** Da NTFS kein natives Unix-Rechtemodell hat, sind `force user`/`force group` hier **zwingend nötig** — sonst simuliert zwar `uid=pi,gid=pi` im Mount die Ownership, aber Samba selbst kennt keine granularen NTFS-ACLs und es kommt sonst leicht zu Schreibrechte-Problemen für andere Samba-User.
 
-```ini
-   force user = pi
-```
-
-sonst gibt es Permission-Fehler, die es früher nicht gab.
+**Berechtigungshinweis (seit Bookworm neu, betrifft ext4-Freigaben):** Debian hat zusätzlich die Standard-Rechte für Home-Verzeichnisse verschärft (nur noch der Owner hat Zugriff auf `/home/<user>`). Liegt eine Freigabe innerhalb eines Home-Verzeichnisses, ist auch dort `force user` nötig — bei deinem Setup unter `/media/nas1` nicht relevant.
 
 ### Mac-Kompatibilität / Time Machine
 
@@ -94,6 +113,7 @@ sudo smbpasswd -a pi
 | Mac-Kompatibilität | nicht abgedeckt | `vfs_fruit`-Module + `fruit:time machine = yes` |
 | Time-Machine-Backup | Netatalk/AFP nötig | direkt über SMB, kein Netatalk mehr (aus Debian entfernt) |
 | Auto-Discovery auf Mac | — | `avahi-daemon` |
+| Dateisystem NTFS-Laufwerk | — | `ntfs-3g` + `uid=pi,gid=pi` im Mount + `force user`/`force group` in Samba |
 
 ## Quellen
 
